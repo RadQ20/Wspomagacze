@@ -1,0 +1,78 @@
+function sortujProdukty() {
+  const sheet = SpreadsheetApp.getActiveSpreadsheet().getActiveSheet();
+
+  const range = sheet.getDataRange();
+  const values = range.getValues();
+
+  if (values.length <= 1) return;
+
+  const header = values.shift();
+
+  const sizeOrder = {
+    "XXS": 1,
+    "XS": 2,
+    "S": 3,
+    "M": 4,
+    "L": 5,
+    "XL": 6,
+    "XXL": 7,
+    "XXXL": 8,
+    "4XL": 9,
+    "5XL": 10
+  };
+
+  values.sort((a, b) => {
+    const itemA = parseProduct(a[0]);
+    const itemB = parseProduct(b[0]);
+
+    // Najpierw nazwa produktu
+    const nameCompare = itemA.base.localeCompare(itemB.base, 'pl');
+    if (nameCompare !== 0) return nameCompare;
+
+    // Potem rozmiar
+    return compareSizes(itemA.size, itemB.size);
+  });
+
+  sheet.getRange(2, 1, values.length, values[0].length).setValues(values);
+
+  function parseProduct(text) {
+    const match = text.match(/^(.*)\(\s*(.*?)\s*\|\s*(.*?)\s*\)$/);
+
+    if (!match) {
+      return {
+        base: text,
+        size: ""
+      };
+    }
+
+    return {
+      base: (match[1] + "(" + match[2] + ")").trim(),
+      size: match[3].trim().toUpperCase()
+    };
+  }
+
+  function compareSizes(a, b) {
+    const numA = parseFloat(a.replace(",", "."));
+    const numB = parseFloat(b.replace(",", "."));
+
+    const isNumA = !isNaN(numA);
+    const isNumB = !isNaN(numB);
+
+    // Oba liczbowe (np. buty)
+    if (isNumA && isNumB) {
+      return numA - numB;
+    }
+
+    // Oba standardowe
+    if (sizeOrder[a] && sizeOrder[b]) {
+      return sizeOrder[a] - sizeOrder[b];
+    }
+
+    // Standardowe przed innymi
+    if (sizeOrder[a]) return -1;
+    if (sizeOrder[b]) return 1;
+
+    // Pozostałe alfabetycznie
+    return a.localeCompare(b, 'pl');
+  }
+}
