@@ -7,13 +7,26 @@ function znajdzProduktyDoOstatnichSztuk() {
   const TARGET_TAG = "ostatnie sztuki";
   const RESULT_SHEET_NAME = "Do dodania";
 
+  const STATUS_ADD = "Do dodania";
+  const STATUS_ALREADY = "Już w ostatnich sztukach";
+
+  const COLOR_ADD = "#d9ead3";
+  const COLOR_ALREADY = "#fce5cd";
+
   // ================================
   // POBRANIE DANYCH
   // ================================
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const sheet = ss.getActiveSheet();
-  const data = sheet.getDataRange().getValues();
 
+  if (sheet.getName() === RESULT_SHEET_NAME) {
+    SpreadsheetApp.getUi().alert(
+      "Uruchom skrypt w arkuszu z eksportem Shopify."
+    );
+    return;
+  }
+
+  const data = sheet.getDataRange().getValues();
   const header = data[0];
 
   // ================================
@@ -22,69 +35,113 @@ function znajdzProduktyDoOstatnichSztuk() {
   const columnMap = {};
 
   header.forEach((name, index) => {
-    columnMap[name.trim()] = index;
+    columnMap[String(name).trim()] = index;
   });
 
+  const handleCol = columnMap["Handle"];
   const titleCol = columnMap["Title"];
   const publishedCol = columnMap["Published"];
   const tagsCol = columnMap["Tags"];
   const qtyCol = columnMap["Variant Inventory Qty"];
 
-  // ================================
-  // GRUPOWANIE PRODUKTÓW
-  // ================================
-  const products = {};
+  // Sprawdzenie wymaganych kolumn
+  const requiredColumns = [
+    "Handle",
+    "Title",
+    "Published",
+    "Tags",
+    "Variant Inventory Qty"
+  ];
 
-  let currentTitle = "";
-  let currentTags = "";
-  let currentPublished = "";
+  const missingColumns = requiredColumns.filter(
+    name => columnMap[name] === undefined
+  );
+
+  if (missingColumns.length > 0) {
+    SpreadsheetApp.getUi().alert(
+      "Brakuje wymaganych kolumn: " +
+      missingColumns.join(", ")
+    );
+    return;
+  }
+
+  // ================================
+  // GRUPOWANIE PRODUKTÓW PO HANDLE
+  // ================================
+  const products = new Map();
+
+  let currentHandle = "";
 
   for (let i = 1; i < data.length; i++) {
 
     const row = data[i];
 
-    // Uzupełnianie pustych komórek z Shopify
+    // Pobranie identyfikatora produktu
+    const rowHandle = String(row[handleCol]).trim();
+
+    if (rowHandle !== "") {
+      currentHandle = rowHandle;
+    } else if (String(row[titleCol]).trim() !== "") {
+      throw new Error(
+        "Brak Handle dla produktu w wierszu " + (i + 1)
+      );
+    }
+
+    if (!currentHandle) continue;
+
+    // Tworzenie nowego produktu
+    if (!products.has(currentHandle)) {
+
+      products.set(currentHandle, {
+        title: "",
+        totalQty: 0,
+        tags: [],
+        published: false
+      });
+
+    }
+
+    const product = products.get(currentHandle);
+
+    // Nazwa produktu
     if (row[titleCol] !== "") {
-      currentTitle = row[titleCol];
+      product.title = String(row[titleCol]).trim();
     }
 
+    // Pobranie tagów wyłącznie dla danego produktu
     if (row[tagsCol] !== "") {
-      currentTags = row[tagsCol];
+
+      const tags = String(row[tagsCol])
+        .split(",")
+        .map(tag => tag.trim().toLowerCase())
+        .filter(tag => tag !== "");
+
+      product.tags.push(...tags);
     }
 
+    // Status publikacji
     if (row[publishedCol] !== "") {
-      currentPublished = row[publishedCol];
+
+      product.published =
+        String(row[publishedCol])
+          .trim()
+          .toLowerCase() === "true";
+
     }
 
-    const title = currentTitle;
-    const tags = String(currentTags).toLowerCase();
-    const published = currentPublished === true || currentPublished === "TRUE";
-
+    // Sumowanie stanów wszystkich wariantów,
+    // również pierwszego wiersza produktu
     const qty = Number(row[qtyCol]) || 0;
 
-    // Tworzenie produktu jeśli nie istnieje
-    if (!products[title]) {
-      products[title] = {
-        totalQty: 0,
-        tags: tags,
-        published: published
-      };
-    }
-
-    // Sumowanie stocku wariantów
-    products[title].totalQty += qty;
+    product.totalQty += qty;
   }
 
   // ================================
   // TWORZENIE WYNIKU
   // ================================
-  const result = [
-    ["Product", "Total Stock", "Do dodania"]
-  ];
+  const result = [];
 
-  for (const title in products) {
-
-    const product = products[title];
+  for (const product of products.values()) {
 
     const hasTargetTag = product.tags.includes(
       TARGET_TAG.toLowerCase()
@@ -95,25 +152,31 @@ function znajdzProduktyDoOstatnichSztuk() {
     if (
       lowStock &&
       product.published &&
-      !hasTargetTag
+      product.title !== ""
     ) {
 
+      const status = hasTargetTag
+        ? STATUS_ALREADY
+        : STATUS_ADD;
+
       result.push([
-        title,
+        product.title,
         product.totalQty,
-        TARGET_TAG
+        status
       ]);
+
     }
   }
 
   // ================================
   // SORTOWANIE
   // ================================
-  const sortedData = result.slice(1);
+  result.sort((a, b) => a[1] - b[1]);
 
-  sortedData.sort((a, b) => a[1] - b[1]);
-
-  const finalData = [result[0], ...sortedData];
+  const finalData = [
+    ["Product", "Total Stock", "Status"],
+    ...result
+  ];
 
   // ================================
   // ARKUSZ WYNIKOWY
@@ -121,41 +184,104 @@ function znajdzProduktyDoOstatnichSztuk() {
   let resultSheet = ss.getSheetByName(RESULT_SHEET_NAME);
 
   if (!resultSheet) {
+
     resultSheet = ss.insertSheet(RESULT_SHEET_NAME);
+
   } else {
-    resultSheet.clearContents();
+
+    // Usunięcie poprzedniego filtra
+    const existingFilter = resultSheet.getFilter();
+
+    if (existingFilter) {
+      existingFilter.remove();
+    }
+
+    // Czyszczenie starych danych i formatowania
+    resultSheet.clear();
+
+  }
+
+  // Dodanie wierszy w razie potrzeby
+  if (finalData.length > resultSheet.getMaxRows()) {
+
+    resultSheet.insertRowsAfter(
+      resultSheet.getMaxRows(),
+      finalData.length - resultSheet.getMaxRows()
+    );
+
   }
 
   // ================================
   // WSTAWIANIE DANYCH
   // ================================
   resultSheet
-    .getRange(1, 1, finalData.length, finalData[0].length)
+    .getRange(1, 1, finalData.length, 3)
     .setValues(finalData);
 
   // ================================
-  // FORMATOWANIE
+  // FORMATOWANIE NAGŁÓWKA
   // ================================
   const headerRange = resultSheet.getRange(1, 1, 1, 3);
 
   headerRange.setFontWeight("bold");
   headerRange.setBackground("#fce5cd");
   headerRange.setHorizontalAlignment("center");
+  headerRange.setVerticalAlignment("middle");
 
   resultSheet.setFrozenRows(1);
+  resultSheet.setRowHeight(1, 30);
 
-  if (finalData.length > 1) {
+  // ================================
+  // FORMATOWANIE WYNIKÓW
+  // ================================
+  if (result.length > 0) {
 
     resultSheet
-      .getRange(2, 2, finalData.length - 1, 2)
+      .getRange(2, 2, result.length, 2)
       .setHorizontalAlignment("center");
+
+    // Kolory statusów
+    const backgrounds = result.map(row => [
+      row[2] === STATUS_ALREADY
+        ? COLOR_ALREADY
+        : COLOR_ADD
+    ]);
+
+    resultSheet
+      .getRange(2, 3, result.length, 1)
+      .setBackgrounds(backgrounds)
+      .setFontWeight("bold");
+
+    // Kolory tekstu statusów
+    const fontColors = result.map(row => [
+      row[2] === STATUS_ALREADY
+        ? "#b45f06"
+        : "#38761d"
+    ]);
+
+    resultSheet
+      .getRange(2, 3, result.length, 1)
+      .setFontColors(fontColors);
+
+    // Dodanie filtra
+    resultSheet
+      .getRange(1, 1, finalData.length, 3)
+      .createFilter();
   }
 
-  // Obramowanie
+  // ================================
+  // OBRAMOWANIE
+  // ================================
   resultSheet
     .getRange(1, 1, finalData.length, 3)
     .setBorder(true, true, true, true, true, true);
 
-  // Auto szerokość
+  // ================================
+  // SZEROKOŚĆ KOLUMN
+  // ================================
   resultSheet.autoResizeColumns(1, 3);
+
+  resultSheet.setColumnWidth(2, 130);
+  resultSheet.setColumnWidth(3, 240);
+
 }
